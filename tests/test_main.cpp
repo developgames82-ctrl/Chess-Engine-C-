@@ -1,6 +1,7 @@
 // Self-contained test suite (no external framework needed).
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -12,6 +13,7 @@
 #include "perft.h"
 #include "pgn.h"
 #include "position.h"
+#include "rating.h"
 #include "review.h"
 #include "search.h"
 
@@ -520,6 +522,20 @@ void test_review() {
     CHECK(!review_game(start, moves, search, opt, {}, &cancel).complete);
 }
 
+void test_rating() {
+    CHECK(std::abs(expected_score(1200, 1200) - 0.5) < 1e-9);
+    CHECK(expected_score(1600, 1200) > 0.9);
+    CHECK(std::abs(expected_score(1000, 1400) + expected_score(1400, 1000) - 1.0) < 1e-9);
+    CHECK_EQ(updated_rating(800, 800, 1.0, 0), 832);   // provisional K = 64
+    CHECK_EQ(updated_rating(800, 800, 0.0, 50), 790);  // established K = 20
+    CHECK_EQ(updated_rating(800, 800, 0.5, 50), 800);
+    CHECK(updated_rating(800, 250, 1.0, 50) - 800 < 3);    // beating a much weaker bot gains little
+    CHECK(800 - updated_rating(800, 2400, 0.0, 50) < 1);    // losing to a much stronger bot costs little
+    CHECK(updated_rating(800, 2400, 1.0, 50) - 800 >= 19);  // ...but beating it pays
+    CHECK_EQ(updated_rating(110, 3000, 0.0, 0), 110 - int(std::lround(64 * expected_score(110, 3000))));
+    CHECK_EQ(updated_rating(100, 100, 0.0, 0), 100);  // floor
+}
+
 }  // namespace
 
 int main() {
@@ -532,7 +548,7 @@ int main() {
         {"san", test_san},       {"status", test_game_status}, {"rules", test_rules},
         {"see", test_see},       {"search", test_search}, {"pgn", test_pgn},
         {"selfplay", test_selfplay}, {"multipv", test_multipv}, {"openings", test_openings},
-        {"bots", test_bots},     {"review", test_review},
+        {"bots", test_bots},     {"review", test_review}, {"rating", test_rating},
     };
     for (auto& t : tests) {
         int before = failures;

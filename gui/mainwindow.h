@@ -107,6 +107,8 @@ private:
     void checkGameOver();
     void announceGameOver();
     void endGameManually(const QString& result, const QString& text);
+    void applyRating();  // updates the player's rating once a rated bot game has ended
+    void resetRating();
 
     bool isBotSide(chess::Color c) const;
     bool isEngineTurn() const;
@@ -203,6 +205,13 @@ private:
     int lastBotEval = 0;  // bot's view of the position after its last move
     bool saidWinning = false;
     bool saidLosing = false;
+
+    // Player rating against bots (only non-assisted games are rated)
+    int playerRating = 800;
+    int ratedGames = 0;
+    bool ratingDone = false;     // this game has already been rated (or can't be)
+    int lastRatingChange = 0;
+    bool lastGameRated = false;
 
     // Review
     chess::GameReview review;

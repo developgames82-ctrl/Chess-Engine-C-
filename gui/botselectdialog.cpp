@@ -151,7 +151,7 @@ BotSelectDialog::BotSelectDialog(const QStringList& timeControls, const std::str
     tcRow->addWidget(tcBox, 1);
     dl->addLayout(tcRow);
 
-    assistedBox = new QCheckBox(tr("Assisted mode (hints, takebacks and evaluation bar)"), detail);
+    assistedBox = new QCheckBox(tr("Assisted mode (hints, takebacks and evaluation bar; unrated)"), detail);
     assistedBox->setChecked(assisted);
     dl->addWidget(assistedBox);
 

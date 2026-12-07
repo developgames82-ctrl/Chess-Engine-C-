@@ -61,7 +61,13 @@ Advanced, Master, Personalities and Engine. Every bot has:
 
 Play them with *Play Bots* (`Ctrl+B`): choose White, Black or Random, a time control
 and **assisted mode** (hints, takebacks, evaluation bar and analysis allowed) or not.
-Bots take a human-like amount of time to move. You can **resign** or **offer a draw**
+Bots take a human-like amount of time to move.
+
+**Your rating:** non-assisted games against bots are rated. You start at 800 and
+your rating moves with the Elo formula after every win, draw or loss (faster during
+your first 30 games). It is shown next to your name and in the game-over dialog;
+*Game → Reset My Rating* starts over. Assisted games, and games where a bot moved for
+you (*Move Now*), are unrated. You can **resign** or **offer a draw**
 (bots accept when they aren't better). Bot vs Bot games are available from *New Game*.
 
 ### Game Review
@@ -164,7 +170,8 @@ ctest --test-dir build --output-on-failure
 engine/   types, bitboards & magics, zobrist, position (FEN, make/unmake, SAN,
           draw rules, SEE), move generation, evaluation, transposition table,
           search (MultiPV), perft, PGN, openings (named opening table / book),
-          bot (bot roster, skill model, personalities, chat), review (game review)
+          bot (bot roster, skill model, personalities, chat), review (game review),
+          rating (Elo for the player's rating)
 uci/      UCI protocol front-end
 gui/      Qt GUI: main window, board widget, engine & review threads, bot selection
           dialog, player panels / eval bar / eval graph widgets, promotion dialog

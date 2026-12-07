@@ -33,6 +33,7 @@ add_library(chesscore STATIC
   engine/openings.cpp
   engine/bot.cpp
   engine/review.cpp
+  engine/rating.cpp
 )
 target_include_directories(chesscore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine)
 target_link_libraries(chesscore PUBLIC Threads::Threads)

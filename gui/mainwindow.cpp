@@ -37,6 +37,7 @@
 #include "movegen.h"
 #include "openings.h"
 #include "pgn.h"
+#include "rating.h"
 #include "search.h"
 #include "widgets.h"
 
@@ -398,6 +399,7 @@ void MainWindow::buildMenus() {
     game->addAction(tr("&Resign"), this, &MainWindow::resign);
     game->addAction(tr("Offer &Draw"), this, &MainWindow::offerDraw);
     game->addAction(tr("Game Re&view"), QKeySequence(Qt::CTRL | Qt::Key_R), this, &MainWindow::startReview);
+    game->addAction(tr("Reset My &Rating..."), this, &MainWindow::resetRating);
     game->addSeparator();
     game->addAction(tr("&Open PGN..."), QKeySequence::Open, this, &MainWindow::openPgn);
     game->addAction(tr("&Save PGN..."), QKeySequence::Save, this, &MainWindow::savePgn);
@@ -454,6 +456,8 @@ void MainWindow::loadSettings() {
     colorChoice = qBound(0, s.value("colorChoice", 0).toInt(), 2);
     timeControl = qBound(0, s.value("timeControl", 0).toInt(), TimeControlCount - 1);
     assisted = s.value("assisted", true).toBool();
+    playerRating = qMax(100, s.value("playerRating", 800).toInt());
+    ratedGames = qMax(0, s.value("ratedGames", 0).toInt());
     showLegalAction->setChecked(s.value("showLegal", true).toBool());
     showCoordsAction->setChecked(s.value("showCoords", true).toBool());
     evalBarAction->setChecked(s.value("evalBarAlways", false).toBool());
@@ -471,6 +475,8 @@ void MainWindow::saveSettings() {
     s.setValue("colorChoice", colorChoice);
     s.setValue("timeControl", timeControl);
     s.setValue("assisted", assisted);
+    s.setValue("playerRating", playerRating);
+    s.setValue("ratedGames", ratedGames);
     s.setValue("showLegal", showLegalAction->isChecked());
     s.setValue("showCoords", showCoordsAction->isChecked());
     s.setValue("evalBarAlways", evalBarAction->isChecked());
@@ -526,6 +532,9 @@ void MainWindow::startNewGame(const Position& start, Mode m, int tc) {
     flagged = false;
     haveBotEval = false;
     saidWinning = saidLosing = false;
+    ratingDone = false;
+    lastGameRated = false;
+    lastRatingChange = 0;
     reviewValid = false;
     review = GameReview();
     evalGraph->setReview(nullptr);
@@ -637,6 +646,7 @@ void MainWindow::positionChanged(bool allowEngine) {
             clockMs[current.side_to_move()] -= turnTimer.elapsed();
             clockRunning = false;
         }
+        if (atLiveEnd()) applyRating();
         if (!gameOverAnnounced && atLiveEnd()) announceGameOver();
         if (analyzing) startAnalysis();
         return;
@@ -702,6 +712,33 @@ void MainWindow::endGameManually(const QString& result, const QString& text) {
     positionChanged(false);
 }
 
+void MainWindow::applyRating() {
+    if (ratingDone) return;
+    ratingDone = true;
+    // Only real games against a bot count: no assistance, no "bot plays for you"
+    if (!vsBot() || assisted || line.size() < 2 || resultTag == "*") return;
+    Color h = humanColor();
+    double score = resultTag == "1/2-1/2" ? 0.5 : ((resultTag == "1-0") == (h == WHITE) ? 1.0 : 0.0);
+    int before = playerRating;
+    playerRating = updated_rating(playerRating, botFor(~h).elo, score, ratedGames);
+    ++ratedGames;
+    lastRatingChange = playerRating - before;
+    lastGameRated = true;
+    saveSettings();
+    updatePlayers();
+}
+
+void MainWindow::resetRating() {
+    if (QMessageBox::question(this, tr("Reset rating"),
+                              tr("Reset your rating (%1 after %2 rated games) to 800?").arg(playerRating).arg(ratedGames)) !=
+        QMessageBox::Yes)
+        return;
+    playerRating = 800;
+    ratedGames = 0;
+    saveSettings();
+    updatePlayers();
+}
+
 void MainWindow::announceGameOver() {
     gameOverAnnounced = true;
 
@@ -736,6 +773,22 @@ void MainWindow::announceGameOver() {
         reason->setAlignment(Qt::AlignCenter);
         reason->setStyleSheet("QLabel { color: #888; }");
         l->addWidget(reason);
+        if (lastGameRated) {
+            QString sign = lastRatingChange >= 0 ? "+" : "";
+            QString color = lastRatingChange > 0 ? "#5d8a2f" : lastRatingChange < 0 ? "#c0392b" : "#888";
+            auto* rating = new QLabel(tr("Your rating: <b>%1</b> <span style='color:%2'>(%3%4)</span>")
+                                          .arg(playerRating)
+                                          .arg(color, sign)
+                                          .arg(lastRatingChange),
+                                      &dlg);
+            rating->setAlignment(Qt::AlignCenter);
+            l->addWidget(rating);
+        } else if (vsBot() && assisted) {
+            auto* note = new QLabel(tr("Assisted games are unrated."), &dlg);
+            note->setAlignment(Qt::AlignCenter);
+            note->setStyleSheet("QLabel { color: #888; }");
+            l->addWidget(note);
+        }
 
         auto* avatars = new QHBoxLayout();
         for (Color c : {WHITE, BLACK}) {
@@ -830,7 +883,7 @@ void MainWindow::updatePlayers() {
             const BotProfile& b = botFor(c);
             panel->setPlayer(QString::fromStdString(b.name), QString::number(b.elo), avatar::forBot(b, 40));
         } else {
-            panel->setPlayer(playerName(c), QString(), avatar::forHuman(40, c == WHITE ? QColor(0x9a, 0xa8, 0xb5) : QColor(0x55, 0x60, 0x6b)));
+            panel->setPlayer(playerName(c), vsBot() ? QString::number(playerRating) : QString(), avatar::forHuman(40, c == WHITE ? QColor(0x9a, 0xa8, 0xb5) : QColor(0x55, 0x60, 0x6b)));
         }
         panel->setCaptured(caps, material[c] - material[~c]);
         panel->setToMove(!gameOver && current.side_to_move() == c);
@@ -1349,6 +1402,7 @@ void MainWindow::moveNow() {
     if (analyzing) analyzeAction->setChecked(false);
     if (!isEngineTurn()) {
         // Let a bot play for the side to move (switching sides against a human)
+        ratingDone = true;  // a bot played for you: the game is unrated
         if (mode == Mode::HumanWhite) mode = Mode::HumanBlack, botId[WHITE] = botId[BLACK];
         else if (mode == Mode::HumanBlack) mode = Mode::HumanWhite, botId[BLACK] = botId[WHITE];
         else return;
