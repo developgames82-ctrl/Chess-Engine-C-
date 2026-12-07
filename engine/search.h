@@ -21,6 +21,7 @@ struct SearchLimits {
     int movestogo = 0;
     uint64_t nodes = 0;       // 0 = no node limit
     bool infinite = false;
+    int multiPV = 1;          // number of best root moves to report (>= 1)
 };
 
 struct SearchInfo {
@@ -31,6 +32,14 @@ struct SearchInfo {
     int64_t timeMs = 0;
     uint64_t nps = 0;
     int hashfull = 0;
+    int multipv = 1;          // 1-based index of the line when multiPV > 1
+    std::vector<Move> pv;
+};
+
+// One fully searched root move (used for MultiPV, bots and game review)
+struct RootLine {
+    Move move;
+    Value score = 0;          // from the side to move's point of view
     std::vector<Move> pv;
 };
 
@@ -40,6 +49,7 @@ struct SearchResult {
     Value score = 0;
     int depth = 0;
     uint64_t nodes = 0;
+    std::vector<RootLine> lines;  // best first; size == min(multiPV, legal moves)
 };
 
 // "cp 35" or "mate 3" / "mate -2"
@@ -87,6 +97,7 @@ private:
     int rootDepth = 0;
     Move rootBestMove;
     Value rootBestScore = 0;
+    std::vector<Move> excludedRootMoves;  // MultiPV: root moves already reported this iteration
 
     Move pvTable[MAX_PLY + 1][MAX_PLY + 1];
     int pvLength[MAX_PLY + 1];

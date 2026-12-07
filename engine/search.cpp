@@ -323,6 +323,9 @@ Value Search::negamax(Value alpha, Value beta, int depth, int ply, bool cutNode)
     for (int i = 0; i < list.size(); ++i) {
         pick_move(list, i);
         Move m = list[i].move;
+        if (rootNode && !excludedRootMoves.empty() &&
+            std::find(excludedRootMoves.begin(), excludedRootMoves.end(), m) != excludedRootMoves.end())
+            continue;
         bool isQuiet = !pos.is_capture_or_promotion(m);
         if (isQuiet && skipQuiets) continue;
 
@@ -408,8 +411,11 @@ Value Search::negamax(Value alpha, Value beta, int depth, int ply, bool cutNode)
         return alpha;
     }
 
-    Bound bound = bestScore >= beta ? BOUND_LOWER : (alpha > origAlpha ? BOUND_EXACT : BOUND_UPPER);
-    tt.store(key, value_to_tt(bestScore, ply), inCheck ? 0 : staticEval, bound, depth, bestMove);
+    // With excluded root moves the result is not valid for the full position
+    if (!(rootNode && !excludedRootMoves.empty())) {
+        Bound bound = bestScore >= beta ? BOUND_LOWER : (alpha > origAlpha ? BOUND_EXACT : BOUND_UPPER);
+        tt.store(key, value_to_tt(bestScore, ply), inCheck ? 0 : staticEval, bound, depth, bestMove);
+    }
     return bestScore;
 }
 
@@ -442,72 +448,101 @@ SearchResult Search::go(const Position& rootPos, const SearchLimits& lim, InfoCa
     result.bestMove = rootMoves[0].move;
 
     int maxDepth = lim.depth > 0 ? std::min(lim.depth, MAX_PLY - 1) : MAX_PLY - 1;
+    const int multiPV = std::max(1, std::min(lim.multiPV, rootMoves.size()));
     std::vector<Move> pv;
     Move lastBest = Move::none();
     int stableIterations = 0;
     Value prevScore = 0;
+    std::vector<RootLine> lines;  // lines of the last completed iteration
+    excludedRootMoves.clear();
 
     for (rootDepth = 1; rootDepth <= maxDepth; ++rootDepth) {
-        seldepth = 0;
-        Value alpha = -VALUE_INFINITE, beta = VALUE_INFINITE;
-        Value delta = 25;
-        if (rootDepth >= 5) {
-            alpha = std::max(prevScore - delta, -VALUE_INFINITE);
-            beta = std::min(prevScore + delta, VALUE_INFINITE);
-        }
+        std::vector<RootLine> iterLines;
+        excludedRootMoves.clear();
 
-        Value score;
-        while (true) {
-            score = negamax(alpha, beta, rootDepth, 0, false);
-            if (stopped) break;
-            if (score <= alpha) {
-                beta = (alpha + beta) / 2;
-                alpha = std::max(score - delta, -VALUE_INFINITE);
-            } else if (score >= beta) {
-                beta = std::min(score + delta, VALUE_INFINITE);
-            } else {
+        for (int pvIdx = 0; pvIdx < multiPV && !stopped; ++pvIdx) {
+            seldepth = 0;
+            rootBestMove = Move::none();
+            Value alpha = -VALUE_INFINITE, beta = VALUE_INFINITE;
+            Value delta = 25;
+            // Aspiration windows only for the main line of a single-PV search
+            if (rootDepth >= 5 && multiPV == 1) {
+                alpha = std::max(prevScore - delta, -VALUE_INFINITE);
+                beta = std::min(prevScore + delta, VALUE_INFINITE);
+            }
+
+            Value score;
+            while (true) {
+                score = negamax(alpha, beta, rootDepth, 0, false);
+                if (stopped) break;
+                if (score <= alpha) {
+                    beta = (alpha + beta) / 2;
+                    alpha = std::max(score - delta, -VALUE_INFINITE);
+                } else if (score >= beta) {
+                    beta = std::min(score + delta, VALUE_INFINITE);
+                } else {
+                    break;
+                }
+                delta += delta / 2 + 10;
+                if (delta > 1000) {
+                    alpha = -VALUE_INFINITE;
+                    beta = VALUE_INFINITE;
+                }
+            }
+
+            if (stopped) {
+                // A move fully searched in the interrupted main line is still usable
+                if (pvIdx == 0 && rootBestMove && rootMoves.contains(rootBestMove)) {
+                    result.bestMove = rootBestMove;
+                    if (pv.empty() || pv[0] != rootBestMove) pv = {rootBestMove};
+                }
                 break;
             }
-            delta += delta / 2 + 10;
-            if (delta > 1000) {
-                alpha = -VALUE_INFINITE;
-                beta = VALUE_INFINITE;
+
+            std::vector<Move> linePv(pvTable[0], pvTable[0] + pvLength[0]);
+            Move lineMove = !linePv.empty() && rootMoves.contains(linePv[0]) ? linePv[0] : rootBestMove;
+            if (!lineMove || !rootMoves.contains(lineMove) ||
+                std::find(excludedRootMoves.begin(), excludedRootMoves.end(), lineMove) != excludedRootMoves.end())
+                break;  // should not happen: every remaining move was pruned
+            if (linePv.empty() || linePv[0] != lineMove) linePv = {lineMove};
+            iterLines.push_back({lineMove, score, linePv});
+            excludedRootMoves.push_back(lineMove);
+
+            if (pvIdx == 0) {
+                prevScore = score;
+                pv = linePv;
+                result.bestMove = pv[0];
+                result.score = score;
+                result.depth = rootDepth;
+            }
+
+            if (onInfo) {
+                SearchInfo info;
+                info.depth = rootDepth;
+                info.seldepth = seldepth;
+                info.score = score;
+                info.nodes = nodes;
+                info.timeMs = elapsed_ms();
+                info.nps = info.timeMs > 0 ? nodes * 1000 / uint64_t(info.timeMs) : nodes;
+                info.hashfull = tt.hashfull();
+                info.multipv = pvIdx + 1;
+                info.pv = linePv;
+                onInfo(info);
             }
         }
+        excludedRootMoves.clear();
 
-        if (stopped) {
-            // A move fully searched in the interrupted iteration is still usable
-            if (rootBestMove && rootMoves.contains(rootBestMove)) {
-                result.bestMove = rootBestMove;
-                if (pv.empty() || pv[0] != rootBestMove) pv = {rootBestMove};
-            }
-            break;
-        }
-
-        prevScore = score;
-        pv.assign(pvTable[0], pvTable[0] + pvLength[0]);
-        if (pv.empty() || !rootMoves.contains(pv[0])) pv = {rootBestMove ? rootBestMove : result.bestMove};
-        result.bestMove = pv[0];
-        result.score = score;
-        result.depth = rootDepth;
-
-        if (onInfo) {
-            SearchInfo info;
-            info.depth = rootDepth;
-            info.seldepth = seldepth;
-            info.score = score;
-            info.nodes = nodes;
-            info.timeMs = elapsed_ms();
-            info.nps = info.timeMs > 0 ? nodes * 1000 / uint64_t(info.timeMs) : nodes;
-            info.hashfull = tt.hashfull();
-            info.pv = pv;
-            onInfo(info);
-        }
+        if (stopped) break;
+        // Lines are searched one after the other: keep them sorted best first
+        std::stable_sort(iterLines.begin(), iterLines.end(),
+                         [](const RootLine& a, const RootLine& b) { return a.score > b.score; });
+        lines = iterLines;
 
         if (stopRequested.load()) break;
         if (limits.nodes && nodes >= limits.nodes) break;
         // Found a forced mate: no need to keep searching (unless infinite)
-        if (!lim.infinite && std::abs(score) >= VALUE_MATE_IN_MAX_PLY && rootDepth > (VALUE_MATE - std::abs(score)) + 2)
+        if (!lim.infinite && multiPV == 1 && std::abs(result.score) >= VALUE_MATE_IN_MAX_PLY &&
+            rootDepth > (VALUE_MATE - std::abs(result.score)) + 2)
             break;
         // Only one legal move: answer quickly
         if (!lim.infinite && rootMoves.size() == 1 && rootDepth >= 4 && (softLimit || lim.movetime)) break;
@@ -523,6 +558,8 @@ SearchResult Search::go(const Position& rootPos, const SearchLimits& lim, InfoCa
         }
     }
 
+    if (lines.empty()) lines.push_back({result.bestMove, result.score, pv.empty() ? std::vector<Move>{result.bestMove} : pv});
+    result.lines = lines;
     if (pv.size() >= 2) result.ponderMove = pv[1];
     result.nodes = nodes;
     stopRequested.store(false);

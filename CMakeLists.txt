@@ -30,6 +30,9 @@ add_library(chesscore STATIC
   engine/search.cpp
   engine/perft.cpp
   engine/pgn.cpp
+  engine/openings.cpp
+  engine/bot.cpp
+  engine/review.cpp
 )
 target_include_directories(chesscore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/engine)
 target_link_libraries(chesscore PUBLIC Threads::Threads)
@@ -59,6 +62,10 @@ if(BUILD_GUI)
       gui/enginethread.h
       gui/promotiondialog.cpp
       gui/promotiondialog.h
+      gui/widgets.cpp
+      gui/widgets.h
+      gui/botselectdialog.cpp
+      gui/botselectdialog.h
     )
     target_link_libraries(chess-gui PRIVATE chesscore Qt${QT_VERSION_MAJOR}::Widgets)
     if(WIN32)

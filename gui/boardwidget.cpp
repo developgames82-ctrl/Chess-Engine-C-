@@ -105,6 +105,9 @@ void BoardWidget::setPosition(const Position& p, Move last) {
     pos = p;
     lastMove = last;
     hintMove = Move::none();
+    bestArrow = Move::none();
+    badgeSquare = -1;
+    badge = QPixmap();
     generate_legal(pos, legalMoves);
     clearSelection();
     update();
@@ -133,6 +136,17 @@ void BoardWidget::setShowCoordinates(bool on) {
 
 void BoardWidget::setHintMove(Move m) {
     hintMove = m;
+    update();
+}
+
+void BoardWidget::setBadge(int square, const QPixmap& icon) {
+    badgeSquare = square;
+    badge = icon;
+    update();
+}
+
+void BoardWidget::setBestMoveArrow(Move m) {
+    bestArrow = m;
     update();
 }
 
@@ -365,6 +379,17 @@ void BoardWidget::paintEvent(QPaintEvent*) {
     }
 
     if (hintMove) drawArrow(p, hintMove.from(), hintMove.to(), HintColor);
+    if (bestArrow) drawArrow(p, bestArrow.from(), bestArrow.to(), QColor(129, 182, 76, 190));
+
+    // Classification badge in the top-right corner of the square
+    if (badgeSquare >= 0 && !badge.isNull()) {
+        QRectF r = squareRect(badgeSquare);
+        qreal bs = s * 0.42;
+        QRectF br(r.right() - bs * 0.72, r.top() - bs * 0.28, bs, bs);
+        if (br.top() < 0) br.moveTop(0);
+        if (br.right() > width()) br.moveRight(width());
+        p.drawPixmap(br, badge, QRectF(QPointF(0, 0), badge.size()));
+    }
 
     // Dragged piece follows the cursor
     if (dragging && selected >= 0 && (dragPos - pressPos).manhattanLength() > 3) {

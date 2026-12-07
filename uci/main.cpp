@@ -1,13 +1,16 @@
 // UCI (Universal Chess Interface) front-end for the engine.
 // Works with any UCI GUI (Arena, CuteChess, BanksiaGUI, ...).
 
+#include <algorithm>
 #include <chrono>
 #include <iostream>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
 
+#include "bot.h"
 #include "evaluate.h"
 #include "movegen.h"
 #include "perft.h"
@@ -58,6 +61,9 @@ private:
             send("id author QtChess developers");
             send("option name Hash type spin default 64 min 1 max 4096");
             send("option name Clear Hash type button");
+            send("option name MultiPV type spin default 1 min 1 max 64");
+            send("option name UCI_LimitStrength type check default false");
+            send("option name UCI_Elo type spin default 1500 min 250 max 3000");
             send("uciok");
         } else if (token == "isready") {
             send("readyok");
@@ -120,6 +126,18 @@ private:
         } else if (name == "Clear Hash") {
             stop_search();
             search.new_game();
+        } else if (name == "UCI_LimitStrength") {
+            limitStrength = value == "true";
+        } else if (name == "UCI_Elo") {
+            try {
+                elo = std::max(250, std::min(3000, std::stoi(value)));
+            } catch (...) {
+            }
+        } else if (name == "MultiPV") {
+            try {
+                multiPV = std::max(1, std::min(64, std::stoi(value)));
+            } catch (...) {
+            }
         }
     }
 
@@ -151,6 +169,7 @@ private:
     void go(std::istringstream& is) {
         stop_search();
         SearchLimits limits;
+        limits.multiPV = multiPV;
         std::string token;
         while (is >> token) {
             if (token == "wtime") is >> limits.time[WHITE];
@@ -164,10 +183,29 @@ private:
             else if (token == "infinite") limits.infinite = true;
         }
         Position rootPos = pos;
+        if (limitStrength) {
+            // Human-like play at the requested rating (same model as the GUI bots)
+            int maxMs = 0;
+            Color us = rootPos.side_to_move();
+            if (limits.movetime > 0) maxMs = int(limits.movetime);
+            else if (limits.time[us] > 0)
+                maxMs = int(std::max<int64_t>(10, limits.time[us] / 30 + limits.inc[us] * 3 / 4));
+            worker = std::thread([this, rootPos, maxMs]() {
+                BotProfile bot;
+                bot.name = "UCI";
+                bot.elo = elo;
+                BotDecision d = choose_bot_move(bot, search, rootPos, rng, nullptr, maxMs);
+                send("info string limited strength " + std::to_string(elo) + " score " +
+                     score_to_uci(d.chosenScore) + " (best " + score_to_uci(d.bestScore) + ")");
+                send("bestmove " + d.move.uci());
+            });
+            return;
+        }
         worker = std::thread([this, rootPos, limits]() {
             SearchResult r = search.go(rootPos, limits, [](const SearchInfo& info) {
                 std::ostringstream os;
-                os << "info depth " << info.depth << " seldepth " << info.seldepth << " score "
+                os << "info depth " << info.depth << " seldepth " << info.seldepth << " multipv " << info.multipv
+                   << " score "
                    << score_to_uci(info.score) << " nodes " << info.nodes << " nps " << info.nps << " hashfull "
                    << info.hashfull << " time " << info.timeMs << " pv";
                 for (Move m : info.pv) os << " " << m.uci();
@@ -216,6 +254,10 @@ private:
 
     Position pos;
     Search search;
+    int multiPV = 1;
+    bool limitStrength = false;
+    int elo = 1500;
+    std::mt19937 rng{std::random_device{}()};
     std::thread worker;
 };
 

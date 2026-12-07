@@ -6,11 +6,18 @@
 #include <string>
 #include <vector>
 
+#include "bot.h"
 #include "movegen.h"
+#include "openings.h"
 #include "perft.h"
 #include "pgn.h"
 #include "position.h"
+#include "review.h"
 #include "search.h"
+
+#include <random>
+#include <set>
+#include <sstream>
 
 using namespace chess;
 
@@ -281,6 +288,238 @@ void test_selfplay() {
     CHECK(plies > 0);
 }
 
+
+void test_multipv() {
+    Search search;
+    Position pos;
+    SearchLimits l;
+    l.depth = 6;
+    l.multiPV = 4;
+    SearchResult r = search.go(pos, l);
+    CHECK_EQ(r.lines.size(), size_t(4));
+    std::set<uint16_t> distinct;
+    for (size_t i = 0; i < r.lines.size(); ++i) {
+        distinct.insert(r.lines[i].move.raw());
+        CHECK(pos.parse_uci(r.lines[i].move.uci()) == r.lines[i].move);
+        if (i) CHECK(r.lines[i - 1].score >= r.lines[i].score);
+    }
+    CHECK_EQ(distinct.size(), size_t(4));
+    CHECK(r.bestMove == r.lines[0].move);
+
+    // More lines than legal moves
+    Position few("7k/8/8/8/8/8/8/K7 w - - 0 1");
+    l.multiPV = 50;
+    CHECK_EQ(search.go(few, l).lines.size(), size_t(3));
+
+    // The mate stays on top with MultiPV
+    Position mate("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1");
+    l.multiPV = 3;
+    SearchResult rm = search.go(mate, l);
+    CHECK_EQ(rm.lines[0].move.uci(), std::string("d1d8"));
+    CHECK(rm.lines[0].score >= VALUE_MATE_IN_MAX_PLY);
+    CHECK(rm.lines[1].score < VALUE_MATE_IN_MAX_PLY);
+}
+
+void test_openings() {
+    for (const auto& o : opening_table()) {
+        Position p;
+        std::istringstream ss(o.moves);
+        std::string san;
+        while (ss >> san) {
+            Move m = p.parse_san(san);
+            if (!m) std::cerr << "  bad opening line: " << o.name << " at " << san << "\n";
+            CHECK(m);
+            if (!m) break;
+            p.do_move(m);
+        }
+    }
+    auto play = [](const std::string& line) {
+        std::vector<Move> v;
+        Position p;
+        std::istringstream ss(line);
+        std::string san;
+        while (ss >> san) {
+            Move m = p.parse_san(san);
+            v.push_back(m);
+            p.do_move(m);
+        }
+        return v;
+    };
+    Position start;
+    const Opening* o = identify_opening(start, play("e4 c5 Nf3 d6 d4 cxd4 Nxd4 Nf6 Nc3 a6"));
+    CHECK(o && std::string(o->name) == "Sicilian Defense: Najdorf Variation");
+    // Transposition: QGD reached via 1.c4
+    o = identify_opening(start, play("c4 e6 d4 d5"));
+    CHECK(o && std::string(o->name) == "Queen's Gambit Declined");
+    // Out of book keeps the last name
+    o = identify_opening(start, play("e4 e5 Nf3 Nc6 Bc4 h6 a3"));
+    CHECK(o && std::string(o->name) == "Italian Game");
+    CHECK(is_book_position(start, play("e4 e5 Nf3 Nc6")));
+    CHECK(!is_book_position(start, play("e4 e5 Nf3 Nc6 Bc4 h6")));
+    CHECK(!book_moves(start).empty());
+    CHECK(!identify_opening(Position("8/8/8/8/8/8/8/K6k w - - 0 1"), {}));
+}
+
+void test_bots() {
+    std::set<std::string> ids;
+    for (const auto& b : all_bots()) {
+        CHECK(ids.insert(b.id).second);
+        CHECK(!b.name.empty());
+        CHECK(find_bot(b.id) == &b);
+        for (const auto* rep : {&b.repertoireWhite, &b.repertoireBlack})
+            for (const auto& line : *rep) {
+                Position p;
+                std::istringstream ss(line);
+                std::string san;
+                while (ss >> san) {
+                    Move m = p.parse_san(san);
+                    if (!m) std::cerr << "  bad repertoire line for " << b.name << ": " << line << "\n";
+                    CHECK(m);
+                    if (!m) break;
+                    p.do_move(m);
+                }
+            }
+    }
+    CHECK(all_bots().size() >= 15);
+
+    // Skill gets stronger with rating
+    BotSkill prev = skill_for_elo(100);
+    for (int elo = 200; elo <= 3200; elo += 100) {
+        BotSkill s = skill_for_elo(elo);
+        CHECK(s.temperature <= prev.temperature);
+        CHECK(s.blunderChance <= prev.blunderChance);
+        prev = s;
+    }
+    CHECK_EQ(skill_for_elo(3000).temperature, 0.0);
+
+    // Every bot plays legal moves in a few positions
+    std::mt19937 rng(12345);
+    Search search;
+    const char* fens[] = {START_FEN, "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4",
+                          "8/5k2/8/3K4/8/8/4P3/8 w - - 0 1"};
+    for (const auto& b : all_bots()) {
+        if (b.elo > 2200) continue;  // time based: covered below
+        for (const char* fen : fens) {
+            Position p(fen);
+            std::vector<Move> none;
+            BotDecision d = choose_bot_move(b, search, p, rng, &none);
+            CHECK(p.parse_uci(d.move.uci()) == d.move);
+        }
+    }
+
+    // The strongest bot finds the mate; book moves come from the repertoire
+    const BotProfile* titan = find_bot("titan");
+    CHECK(titan);
+    BotProfile fastTitan = *titan;
+    fastTitan.elo = 2200;  // depth based, so the test is quick
+    fastTitan.style = BotStyle();
+    Position mate("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1");
+    CHECK_EQ(choose_bot_move(fastTitan, search, mate, rng).move.uci(), std::string("d1d8"));
+
+    const BotProfile* bongo = find_bot("bongo");
+    CHECK(bongo);
+    Position s;
+    std::vector<Move> game = {s.parse_san("e4")};
+    s.do_move(game[0]);
+    Move e5 = s.parse_san("e5");
+    game.push_back(e5);
+    s.do_move(e5);
+    BotDecision d = choose_bot_move(*bongo, search, s, rng, &game);
+    CHECK(d.source == BotMoveSource::Book);
+    CHECK_EQ(d.move.uci(), std::string("e1e2"));
+
+    // A strong bot beats a beginner
+    const BotProfile* pip = find_bot("pip");
+    const BotProfile* amara = find_bot("amara");
+    CHECK(pip && amara);
+    int strongPoints = 0;
+    for (int g = 0; g < 2; ++g) {
+        Position p;
+        std::vector<Move> moves;
+        const BotProfile* white = g == 0 ? amara : pip;
+        const BotProfile* black = g == 0 ? pip : amara;
+        while (p.status() == GameStatus::Ongoing && moves.size() < 300) {
+            const BotProfile* b = p.side_to_move() == WHITE ? white : black;
+            Move m = choose_bot_move(*b, search, p, rng, &moves).move;
+            CHECK(p.parse_uci(m.uci()) == m);
+            if (!m) break;
+            moves.push_back(m);
+            p.do_move(m);
+        }
+        GameResult r = p.result();
+        if ((r == GameResult::WhiteWins && white == amara) || (r == GameResult::BlackWins && black == amara))
+            strongPoints += 2;
+        else if (r == GameResult::Draw || r == GameResult::Ongoing)
+            strongPoints += 1;
+    }
+    CHECK(strongPoints >= 3);
+
+    CHECK(!bot_chat(*pip, ChatEvent::Greeting, rng).empty());
+    CHECK(!bot_chat(*pip, ChatEvent::OpponentGoodMove, rng).empty());  // generic fallback
+}
+
+void test_review() {
+    CHECK(std::abs(win_percent(0) - 50.0) < 1e-9);
+    CHECK(win_percent(300) > 70.0);
+    CHECK(win_percent(-300) < 30.0);
+    CHECK(win_percent(VALUE_MATE - 3) > 99.0);
+    CHECK(move_accuracy(60, 60) > 99.9);
+    CHECK(move_accuracy(80, 20) < 10.0);
+
+    ClassifyInput in;
+    in.isBest = true;
+    in.bestScore = 30;
+    in.secondScore = 20;
+    CHECK(classify_move(in) == MoveClass::Best);
+    in.secondScore = -400;  // only move
+    CHECK(classify_move(in) == MoveClass::Great);
+    in.isSacrifice = true;
+    CHECK(classify_move(in) == MoveClass::Brilliant);
+    ClassifyInput bl;
+    bl.bestScore = 50;
+    bl.playedScore = -600;
+    CHECK(classify_move(bl) == MoveClass::Blunder);
+    bl.playedScore = 10;
+    CHECK(classify_move(bl) == MoveClass::Good);
+    bl.playedScore = -35;
+    CHECK(classify_move(bl) == MoveClass::Inaccuracy);
+    bl.playedScore = -150;
+    CHECK(classify_move(bl) == MoveClass::Mistake);
+    ClassifyInput forced;
+    forced.onlyLegalMove = true;
+    CHECK(classify_move(forced) == MoveClass::Forced);
+
+    // Scholar's mate: Black's 3...Nf6?? is a blunder, 4.Qxf7# is the best move
+    Position start;
+    std::vector<Move> moves;
+    Position p;
+    for (const char* san : {"e4", "e5", "Bc4", "Nc6", "Qh5", "Nf6", "Qxf7#"}) {
+        Move m = p.parse_san(san);
+        CHECK(m);
+        moves.push_back(m);
+        p.do_move(m);
+    }
+    Search search;
+    ReviewOptions opt;
+    opt.depth = 8;
+    int calls = 0;
+    GameReview rv = review_game(start, moves, search, opt, [&](int, int) { ++calls; });
+    CHECK(rv.complete);
+    CHECK_EQ(calls, 8);
+    CHECK_EQ(rv.moves.size(), size_t(7));
+    CHECK_EQ(rv.evals.size(), size_t(8));
+    CHECK(rv.moves[0].cls == MoveClass::Book);
+    CHECK(rv.moves[5].cls == MoveClass::Blunder);
+    CHECK(rv.moves[6].cls == MoveClass::Best || rv.moves[6].cls == MoveClass::Great);
+    CHECK(rv.side[WHITE].accuracy > rv.side[BLACK].accuracy);
+    CHECK(rv.side[BLACK].counts[int(MoveClass::Blunder)] == 1);
+    CHECK(!rv.opening.empty());
+    CHECK(rv.evals.back() >= VALUE_MATE_IN_MAX_PLY);  // Black is mated: White POV
+
+    std::atomic<bool> cancel{true};
+    CHECK(!review_game(start, moves, search, opt, {}, &cancel).complete);
+}
+
 }  // namespace
 
 int main() {
@@ -292,7 +531,8 @@ int main() {
         {"perft", test_perft},   {"fen", test_fen},       {"hash", test_hash_consistency},
         {"san", test_san},       {"status", test_game_status}, {"rules", test_rules},
         {"see", test_see},       {"search", test_search}, {"pgn", test_pgn},
-        {"selfplay", test_selfplay},
+        {"selfplay", test_selfplay}, {"multipv", test_multipv}, {"openings", test_openings},
+        {"bots", test_bots},     {"review", test_review},
     };
     for (auto& t : tests) {
         int before = failures;

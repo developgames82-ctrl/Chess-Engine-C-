@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QIcon>
+#include <QPixmap>
 #include <QPointF>
 #include <QWidget>
 
@@ -22,6 +23,10 @@ public:
     void setShowLegalMoves(bool on);
     void setShowCoordinates(bool on);
     void setHintMove(chess::Move m);  // drawn as an arrow, cleared by setPosition()
+    // Game review: an icon in the corner of a square and the engine's best move as an arrow.
+    // Both are cleared by setPosition().
+    void setBadge(int square, const QPixmap& icon);
+    void setBestMoveArrow(chess::Move m);
 
     QSize sizeHint() const override { return {640, 640}; }
     QSize minimumSizeHint() const override { return {240, 240}; }
@@ -51,6 +56,9 @@ private:
     chess::MoveList legalMoves;
     chess::Move lastMove;
     chess::Move hintMove;
+    chess::Move bestArrow;
+    int badgeSquare = -1;
+    QPixmap badge;
     bool flipped = false;
     bool interactive = true;
     bool showLegal = true;
